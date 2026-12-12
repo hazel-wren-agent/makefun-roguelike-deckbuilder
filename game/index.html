@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Runeforge Descent — Roguelike Deckbuilder</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:#14101f;color:#eee6ff}
+header{padding:10px 16px;background:#1e1733;display:flex;gap:16px;flex-wrap:wrap;align-items:center;border-bottom:2px solid #6d4fc2}
+header b{font-size:20px} .pill{background:#2d214d;padding:4px 10px;border-radius:999px;font-size:14px}
+main{max-width:1100px;margin:0 auto;padding:16px}
+button{cursor:pointer;border:0;border-radius:10px;padding:10px 14px;background:#6d4fc2;color:#fff;font-weight:700}
+button:disabled{opacity:.4;cursor:default} button.ghost{background:#33265c} button.gold{background:#b8860b}
+.cards{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:12px 0}
+.card{width:150px;min-height:190px;background:linear-gradient(160deg,#2b1f4d,#1a1230);border:2px solid #8b6fe8;border-radius:12px;padding:10px;cursor:pointer;position:relative}
+.card:hover{transform:translateY(-6px)} .card.common{border-color:#aaa}.card.uncommon{border-color:#4da3ff}.card.rare{border-color:#ffb020}
+.card .cost{position:absolute;top:6px;left:6px;background:#ffb020;color:#111;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:900}
+.card h4{margin:22px 0 6px;font-size:16px}.card p{font-size:13px;color:#d8ccff;line-height:1.35}.card .type{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#a793e6}
+.enemy{background:#3a1626;border:2px solid #e84d7a;border-radius:12px;padding:14px;text-align:center;min-width:210px}
+.enemy .face{font-size:52px}.bar{height:12px;background:#111;border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;background:#e84d7a}.bar.blue i{background:#4da3ff}
+.node{display:inline-block;margin:6px;padding:14px 18px;background:#241a44;border:2px solid #6d4fc2;border-radius:12px;cursor:pointer;text-align:center;min-width:130px}
+.node:hover{background:#33265c}.log{background:#0d0a18;border-radius:10px;padding:10px;height:110px;overflow:auto;font-size:13px;text-align:left}
+.center{text-align:center}.big{font-size:42px}.muted{color:#b7a8e0}
+</style></head><body>
+<header><b>🔮 Runeforge Descent</b><span class="pill" id="hud-hp"></span><span class="pill" id="hud-gold"></span><span class="pill" id="hud-floor"></span><span class="pill" id="hud-deck"></span><span class="pill" id="hud-relic"></span><span style="flex:1"></span><button class="ghost" id="btn-deck">View Deck</button><button class="ghost" id="btn-restart">New Run</button></header>
+<main id="app"></main>
+<script>
+'use strict';
+// Runeforge Descent — a complete roguelike deckbuilder in one file.
+// Map of branching nodes, turn-based card battles with enemy intents,
+// card rewards, a shop, rest sites that heal or upgrade, elites, events,
+// relics, statuses (Vulnerable / Weak / Strength / Burn) and a boss.
+let seed=Number(new URLSearchParams(location.search).get('seed')||20261213);
+function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff}
+function ri(a,b){return a+Math.floor(rnd()*(b-a+1))} function pick(a){return a[Math.floor(rnd()*a.length)]}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+const CARDS={
+ strike:{name:'Strike',cost:1,type:'Attack',rarity:'common',text:'Deal 6 damage.',play:(s,e)=>dmg(e,6)},
+ defend:{name:'Defend',cost:1,type:'Skill',rarity:'common',text:'Gain 5 Block.',play:s=>s.block+=5},
+ bash:{name:'Bash',cost:2,type:'Attack',rarity:'common',text:'Deal 8 damage. Apply 2 Vulnerable.',play:(s,e)=>{dmg(e,8);e.vuln+=2}},
+ cleave:{name:'Cleave',cost:1,type:'Attack',rarity:'common',text:'Deal 5 damage twice.',play:(s,e)=>{dmg(e,5);dmg(e,5)}},
+ ember:{name:'Ember Bolt',cost:1,type:'Attack',rarity:'common',text:'Deal 4 damage. Apply 2 Burn.',play:(s,e)=>{dmg(e,4);e.burn+=2}},
+ guard:{name:'Iron Guard',cost:1,type:'Skill',rarity:'common',text:'Gain 8 Block.',play:s=>s.block+=8},
+ surge:{name:'Surge',cost:0,type:'Skill',rarity:'uncommon',text:'Gain 1 Energy. Draw 1.',play:s=>{s.energy++;draw(s,1)}},
+ focus:{name:'Focus',cost:1,type:'Power',rarity:'uncommon',text:'Gain 1 Strength.',play:s=>s.str++},
+ twin:{name:'Twin Fang',cost:1,type:'Attack',rarity:'uncommon',text:'Deal 4 damage 3 times.',play:(s,e)=>{for(let i=0;i<3;i++)dmg(e,4)}},
+ siphon:{name:'Siphon',cost:1,type:'Attack',rarity:'uncommon',text:'Deal 7 damage. Heal 3.',play:(s,e)=>{dmg(e,7);heal(3)}},
+ wall:{name:'Rune Wall',cost:2,type:'Skill',rarity:'uncommon',text:'Gain 14 Block.',play:s=>s.block+=14},
+ venom:{name:'Venom Rune',cost:1,type:'Skill',rarity:'uncommon',text:'Apply 5 Burn.',play:(s,e)=>e.burn+=5},
+ blast:{name:'Star Blast',cost:2,type:'Attack',rarity:'rare',text:'Deal 18 damage.',play:(s,e)=>dmg(e,18)},
+ aegis:{name:'Aegis',cost:2,type:'Power',rarity:'rare',text:'Gain 2 Strength and 8 Block.',play:s=>{s.str+=2;s.block+=8}},
+ drain:{name:'Soul Drain',cost:2,type:'Attack',rarity:'rare',text:'Deal 12 damage. Heal 6.',play:(s,e)=>{dmg(e,12);heal(6)}},
+ storm:{name:'Storm Runes',cost:1,type:'Attack',rarity:'rare',text:'Deal 3 damage 5 times.',play:(s,e)=>{for(let i=0;i<5;i++)dmg(e,3)}},
+ mend:{name:'Mend',cost:1,type:'Skill',rarity:'uncommon',text:'Heal 7 HP.',play:()=>heal(7)},
+ swift:{name:'Swift Draw',cost:1,type:'Skill',rarity:'common',text:'Draw 2 cards.',play:s=>draw(s,2)},
+};
+const POOL=Object.keys(CARDS);
+const ENEMIES=[
+ {name:'Ember Imp',face:'👹',hp:28, moves:[['attack',6],['attack',9],['burn']]},
+ {name:'Stone Golem',face:'🗿',hp:44, moves:[['attack',8],['block'],['attack',12]]},
+ {name:'Hex Witch',face:'🧙',hp:34, moves:[['attack',7],['weaken'],['attack',10]]},
+ {name:'Cave Bat',face:'🦇',hp:22, moves:[['attack',5],['attack',5],['attack',8]]},
+ {name:'Thorn Knight',face:'🌵',hp:50, moves:[['attack',10],['block'],['attack',7]]},
+];
+const ELITE={name:'Rune Warden',face:'👺',hp:78,moves:[['attack',13],['block'],['attack',9],['weaken']]};
+const BOSS={name:'The Forge Tyrant',face:'🐉',hp:120,moves:[['attack',14],['burn'],['attack',18],['block'],['weaken']]};
+const RELICS=['Ember Charm: +1 Strength each battle','Ward Stone: start battles with 6 Block','Gold Idol: +25% gold','Phoenix Pin: heal 4 after each battle'];
+let G;
+function newRun(){G={hp:72,maxhp:72,gold:60,floor:0,deck:[],relics:[pick(RELICS)],score:0};['strike','strike','strike','strike','defend','defend','defend','defend','bash','swift'].forEach(c=>G.deck.push({id:c,up:false}));showMap()}
+function heal(n){G.hp=Math.min(G.maxhp,G.hp+n)}
+function hud(){document.getElementById('hud-hp').textContent='❤️ '+G.hp+' / '+G.maxhp;document.getElementById('hud-gold').textContent='🪙 '+G.gold;document.getElementById('hud-floor').textContent='🏰 Floor '+(G.floor+1)+' / 10';document.getElementById('hud-deck').textContent='🃏 Deck '+G.deck.length;document.getElementById('hud-relic').textContent='✨ '+G.relics.join(' · ')}
+const app=document.getElementById('app');
+function showMap(){hud();if(G.floor>=10){return victory()}
+ const kinds=G.floor===9?[['boss','🐉 BOSS']]:G.floor===4?[['elite','👺 Elite'],['battle','⚔️ Battle']]:[['battle','⚔️ Battle'],['battle','⚔️ Battle'],['rest','🔥 Rest'],['shop','🛒 Shop'],['event','❓ Event'],['elite','👺 Elite']];
+ const opts=shuffle(kinds.slice()).slice(0,3);
+ app.innerHTML='<div class="center"><h2>Choose your path — Floor '+(G.floor+1)+'</h2><p class="muted">Survive 10 floors and slay the Forge Tyrant. Your deck, HP and gold carry between floors.</p>'+opts.map((o,i)=>'<div class="node" data-k="'+o[0]+'"><div class="big">'+o[1].split(' ')[0]+'</div>'+o[1].split(' ').slice(1).join(' ')+'</div>').join('')+'</div>';
+ app.querySelectorAll('.node').forEach(n=>n.onclick=()=>{const k=n.dataset.k;if(k==='battle')startBattle(pick(ENEMIES),false);else if(k==='elite')startBattle(ELITE,true);else if(k==='boss')startBattle(BOSS,true,true);else if(k==='rest')showRest();else if(k==='shop')showShop();else showEvent()});}
+let B;
+function startBattle(tmpl,elite,boss){const e=JSON.parse(JSON.stringify(tmpl));e.maxhp=e.hp;e.block=0;e.vuln=0;e.burn=0;e.weak=0;e.move=0;
+ B={enemy:e,draw:shuffle(G.deck.map(c=>({...c}))),hand:[],discard:[],energy:3,block:G.relics.some(r=>r.startsWith('Ward'))?6:0,str:G.relics.some(r=>r.startsWith('Ember'))?1:0,turn:1,elite:!!elite,boss:!!boss,log:['A wild '+e.name+' appears!']};
+ draw(B,5);renderBattle()}
+function draw(s,n){for(let i=0;i<n;i++){if(!s.draw.length){s.draw=shuffle(s.discard);s.discard=[]}if(s.draw.length)s.hand.push(s.draw.pop())}}
+function dmg(e,base){let d=base+(B?B.str:0);if(e.vuln>0)d=Math.floor(d*1.5);const absorbed=Math.min(e.block,d);e.block-=absorbed;const dealt=d-absorbed;e.hp-=dealt;B.log.push('Dealt '+dealt+' damage'+(absorbed?' ('+absorbed+' blocked)':'')+'.')}
+function renderBattle(){hud();const e=B.enemy;const intent=e.moves[e.move%e.moves.length];const intentTxt=intent[0]==='attack'?'⚔️ Attacks for '+intent[1]:intent[0]==='block'?'🛡️ Gains Block':intent[0]==='burn'?'🔥 Burns you':'🌀 Weakens you';
+ app.innerHTML='<div class="center"><div style="display:flex;justify-content:center"><div class="enemy"><div class="face">'+e.face+'</div><h3>'+e.name+'</h3><div class="bar"><i style="width:'+Math.max(0,e.hp/e.maxhp*100)+'%"></i></div><p>'+Math.max(0,e.hp)+' / '+e.maxhp+' HP · Block '+e.block+(e.vuln?' · Vulnerable '+e.vuln:'')+(e.burn?' · Burn '+e.burn:'')+'</p><p>Intent: '+intentTxt+'</p></div></div>'
+ +'<p>Turn '+B.turn+' · ⚡ Energy '+B.energy+' · 🛡️ Your Block '+B.block+' · 💪 Strength '+B.str+' · Draw pile '+B.draw.length+' · Discard '+B.discard.length+'</p><div class="cards">'
+ +B.hand.map((c,i)=>cardHtml(c,i)).join('')+'</div><button id="end">End Turn ▶</button><div class="log">'+B.log.slice(-8).join('<br>')+'</div></div>';
+ app.querySelectorAll('.card').forEach(el=>el.onclick=()=>playCard(Number(el.dataset.i)));
+ document.getElementById('end').onclick=endTurn;}
+function cardHtml(c,i){const d=CARDS[c.id];const up=c.up;return '<div class="card '+d.rarity+'" data-i="'+i+'"><div class="cost">'+Math.max(0,d.cost-(up&&d.type==='Skill'?1:0))+'</div><div class="type">'+d.type+' · '+d.rarity+'</div><h4>'+d.name+(up?'+':'')+'</h4><p>'+d.text+(up?' (Upgraded: stronger / cheaper)':'')+'</p></div>'}
+function playCard(i){const c=B.hand[i];if(!c)return;const d=CARDS[c.id];const cost=Math.max(0,d.cost-(c.up&&d.type==='Skill'?1:0));if(cost>B.energy)return;B.energy-=cost;B.hand.splice(i,1);
+ // upgraded attacks/skills get a flat bonus by replaying effect scale: simple bonus damage/block handled via str temp
+ if(c.up&&d.type==='Attack'){dmg(B.enemy,3)} d.play(B,B.enemy); if(d.type!=='Power')B.discard.push(c);
+ if(B.enemy.hp<=0)return winBattle(); renderBattle()}
+function endTurn(){const e=B.enemy;
+ // burn ticks
+ if(e.burn>0){e.hp-=e.burn;B.log.push('Burn deals '+e.burn+'.');e.burn=Math.max(0,e.burn-1);if(e.hp<=0)return winBattle()}
+ const intent=e.moves[e.move%e.moves.length];e.move++;
+ if(intent[0]==='attack'){let d=intent[1];if(e.weak>0)d=Math.floor(d*.75);const blocked=Math.min(B.block,d);B.block-=blocked;d-=blocked;G.hp-=d;B.log.push(e.name+' hits for '+d+'.')}
+ else if(intent[0]==='block'){e.block+=10;B.log.push(e.name+' gains 10 Block.')}
+ else if(intent[0]==='burn'){G.hp-=3;B.log.push('Flames lick you for 3.')}
+ else if(intent[0]==='weaken'){B.str=Math.max(0,B.str-1);B.log.push('You feel weakened: -1 Strength.')}
+ if(e.vuln>0)e.vuln--; if(e.weak>0)e.weak--;
+ B.discard.push(...B.hand);B.hand=[];B.block=0;B.turn++;B.energy=3;draw(B,5);
+ if(G.hp<=0)return gameOver(); renderBattle()}
+function winBattle(){const gold=B.boss?100:B.elite?ri(45,70):ri(18,32);G.gold+=gold;G.score+=B.boss?500:B.elite?200:100;if(G.relics.some(r=>r.startsWith('Phoenix')))heal(4);
+ if(B.boss){G.floor++;return victory()}
+ const choices=shuffle(POOL.slice()).slice(0,3);
+ app.innerHTML='<div class="center"><h2>🎉 Victory! +'+gold+' gold</h2><p class="muted">Choose a card to add to your deck — or skip.</p><div class="cards">'+choices.map(id=>cardHtml({id,up:false},-1).replace('data-i="-1"','data-add="'+id+'"')).join('')+'</div><button class="ghost" id="skip">Skip card</button></div>';
+ app.querySelectorAll('[data-add]').forEach(el=>el.onclick=()=>{G.deck.push({id:el.dataset.add,up:false});nextFloor()});
+ document.getElementById('skip').onclick=nextFloor; hud()}
+function nextFloor(){G.floor++;showMap()}
+function showRest(){app.innerHTML='<div class="center"><h2>🔥 Rest Site</h2><p>Rest and heal 20 HP, or Smith: upgrade a random card in your deck.</p><button id="r1">Rest (+20 HP)</button> <button id="r2" class="gold">Smith (upgrade)</button></div>';
+ document.getElementById('r1').onclick=()=>{heal(20);nextFloor()};document.getElementById('r2').onclick=()=>{const cs=G.deck.filter(c=>!c.up);if(cs.length)pick(cs).up=true;nextFloor()}}
+function showShop(){const items=shuffle(POOL.slice()).slice(0,3);app.innerHTML='<div class="center"><h2>🛒 Wandering Shop</h2><p>Gold: '+G.gold+'</p><div class="cards">'+items.map(id=>cardHtml({id,up:false},-1).replace('data-i="-1"','data-buy="'+id+'"')).join('')+'</div><p>Each card costs 45 gold.</p><button class="ghost" id="leave">Leave shop</button></div>';
+ app.querySelectorAll('[data-buy]').forEach(el=>el.onclick=()=>{if(G.gold>=45){G.gold-=45;G.deck.push({id:el.dataset.buy,up:false});showShop()}});document.getElementById('leave').onclick=nextFloor;hud()}
+function showEvent(){const ev=pick([{t:'A glowing rune offers power for blood.',a:'Lose 6 HP, gain a random Rare card',f:()=>{G.hp-=6;G.deck.push({id:pick(['blast','aegis','drain','storm']),up:false})}},{t:'A merchant of memories will remove a basic card.',a:'Remove a Strike from your deck',f:()=>{const i=G.deck.findIndex(c=>c.id==='strike');if(i>=0)G.deck.splice(i,1)}},{t:'An ancient fountain sparkles.',a:'Heal 12 HP',f:()=>heal(12)}]);
+ app.innerHTML='<div class="center"><h2>❓ Mysterious Event</h2><p>'+ev.t+'</p><button id="go">'+ev.a+'</button> <button class="ghost" id="no">Walk away</button></div>';
+ document.getElementById('go').onclick=()=>{ev.f();nextFloor()};document.getElementById('no').onclick=nextFloor}
+function gameOver(){app.innerHTML='<div class="center"><h1>💀 The descent claims you</h1><p>You reached Floor '+(G.floor+1)+' with score '+G.score+'.</p><button onclick="location.reload()">Try Again</button></div>';window.__shotReady=true}
+function victory(){app.innerHTML='<div class="center"><h1>🏆 The Forge Tyrant falls!</h1><p>Run complete — Score '+G.score+' · Deck '+G.deck.length+' cards · Gold '+G.gold+'</p><button onclick="location.reload()">New Run</button></div>';hud();window.__shotReady=true}
+document.getElementById('btn-restart').onclick=()=>newRun();
+document.getElementById('btn-deck').onclick=()=>{alert('Deck ('+G.deck.length+'):\n'+G.deck.map(c=>CARDS[c.id].name+(c.up?'+':'')).join(', '))};
+// screenshot staging for the bounty screenshots
+const shot=new URLSearchParams(location.search).get('shot');
+newRun();
+// Keyboard shortcut: E ends the turn during a battle.
+document.addEventListener('keydown',ev=>{if((ev.key==='e'||ev.key==='E')&&B&&document.getElementById('end'))endTurn()});
+if(shot==='map'){window.__shotReady=true}
+else if(shot==='battle'||shot==='play'){startBattle(ENEMIES[1],false);window.__shotReady=true}
+else if(shot==='reward'){startBattle(ENEMIES[0],false);B.enemy.hp=1;winBattle();window.__shotReady=true}
+else if(shot==='end'){victory()}
+else{window.__shotReady=true}
+</script></body></html>
